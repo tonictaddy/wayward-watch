@@ -1,0 +1,274 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Wayward Watch</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101824;color:#fff1d7;font:16px system-ui}main{max-width:1020px;margin:auto;padding:18px}header,footer,#crew{display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between}h1{margin:0;font-size:clamp(26px,5vw,49px);line-height:1;letter-spacing:-.05em}small{color:#78e1db;letter-spacing:.14em}canvas{width:100%;display:block;margin:14px 0;border:1px solid #47556b;border-radius:14px;background:#27384e;touch-action:manipulation}button{font:inherit;color:inherit;background:#233248;border:1px solid #56677e;border-radius:9px;padding:10px;cursor:pointer}button[aria-pressed=true],#wave{background:#ffc875;color:#211c19;border-color:#ffc875}button:disabled{opacity:.45}#crew button{flex:1;min-width:96px;text-align:left}#crew span{display:block;font-size:12px}footer{margin-top:12px}p{margin:6px 0;color:#c1cedb}#stats{font-weight:bold}
+#roster{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px}#roster button{text-align:left;border-top:3px solid var(--accent);min-height:65px}#roster span{display:block;font-size:.8em}#start{margin-top:8px}</style><main><header><div><small>THE WAYWARD STAR</small><h1>Wayward Watch</h1></div><div id="stats"></div></header><section id="loadout"><h2>Choose six defenders</h2><div id="roster"></div><p id="count" aria-live="polite"></p><button id="start" disabled>Enter harbor</button></section><section id="match" hidden><canvas id="map" width="900" height="520" aria-label="Wreckwater Harbor battlefield"></canvas><div id="crew"></div><footer><div><strong>Wreckwater Harbor</strong><p id="status" role="status"></p></div><div><button id="wave">Launch wave</button> <button id="reset">Change lineup</button></div></footer></section></main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const canvas=$('map'), ctx=canvas.getContext('2d');
+const path=[[0,145],[300,145],[300,310],[620,310],[620,170],[900,170]];
+const placementLimit=6;
+const dock=[[0,36],[900,36],[900,360],[861,390],[42,390],[0,369]];
+const roster=[
+ ['Relay','Rapid pulse',75,'#f4bb54',145,14,.48],
+ ['Voss','Heavy strike',110,'#a3bbd9',136,52,1.35],
+ ['Blindside','Long-range shot',100,'#ae92ff',225,32,.95],
+ ['The Archetype','Prism strike',95,'#fb98cd',150,31,.78],
+ ['Switchback','Gravity slow',85,'#80e6c2',150,11,.7,'slow'],
+ ['Crescent','Quick strike',65,'#dfedff',113,17,.47],
+ ['Wildcard','Coin splash',115,'#fc6473',155,32,1.05,'splash'],
+ ['Cass','Long-range burst',110,'#ff885f',210,43,1.15],
+ ['Rook','Tether slow',80,'#64cafa',132,15,.65,'slow']
+].map(([name,role,cost,color,range,damage,rate,effect])=>({name,role,cost,color,range,damage,rate,effect}));
+let crew=[];
+const picked=new Set();
+const rosterButtons=roster.map(unit=>{
+ const button=document.createElement('button');
+ button.style.setProperty('--accent',unit.color);
+ button.innerHTML=`<strong>${unit.name}</strong><span>${unit.role}</span>`;
+ button.onclick=()=>{
+  if(picked.has(unit))picked.delete(unit);
+  else if(picked.size<6)picked.add(unit);
+  refreshLoadout();
+ };
+ $('roster').append(button);
+ return button;
+});
+function refreshLoadout(){
+ rosterButtons.forEach((button,i)=>{
+  const equipped=picked.has(roster[i]);
+  button.setAttribute('aria-pressed',String(equipped));
+  button.disabled=picked.size===6&&!equipped;
+ });
+ $('count').textContent=`${picked.size} / 6 equipped`;
+ $('start').disabled=picked.size!==6;
+}
+refreshLoadout();
+$('start').onclick=()=>{
+ if(picked.size!==6)return;
+ crew=[...picked];
+ renderCrew();
+ reset();
+ $('loadout').hidden=true;
+ $('match').hidden=false;
+};
+const length=path.slice(1).reduce((sum,p,i)=>sum+Math.hypot(p[0]-path[i][0],p[1]-path[i][1]),0);
+let state;
+function reset(){
+ state={coins:235,hull:15,wave:0,selected:0,remaining:0,spawn:0,active:false,ended:false,towers:[],enemies:[],shots:[],message:'Choose a defender, then tap open dock space.'};
+ update();
+}
+function update(){
+ $('stats').textContent=`◈ ${state.coins} credits　 ♥ ${state.hull} hull　 Wave ${state.wave}/6`;
+ $('status').textContent=state.message;
+ $('wave').disabled=state.active||state.ended;
+ $('wave').textContent=state.active?'Wave underway':state.wave?'Launch next wave':'Launch wave';
+ [...$('crew').children].forEach((button,i)=>{
+  button.setAttribute('aria-pressed',String(i===state.selected));
+  const count=state.towers.filter(tower=>tower.type===i).length;
+  button.querySelector('span').textContent=crew[i].role+' · '+count+'/'+placementLimit;
+ });
+}
+function renderCrew(){
+ $('crew').replaceChildren();
+ crew.forEach((unit,i)=>{
+ const button=document.createElement('button');
+ button.innerHTML=`<strong>${unit.name} · ${unit.cost}</strong><span>${unit.role}</span>`;
+ button.onclick=()=>{state.selected=i;update()};
+ $('crew').append(button);
+ });
+}
+$('reset').onclick=()=>{
+ state.active=false;
+ $('match').hidden=true;
+ $('loadout').hidden=false;
+};
+$('wave').onclick=()=>{
+ if(state.active||state.ended)return;
+ state.wave++;state.remaining=5+state.wave*2;state.spawn=0;state.active=true;
+ state.message='Raiders incoming. You can build and upgrade during waves.';update();
+};
+canvas.onclick=event=>{
+ if(state.ended)return;
+ const bounds=canvas.getBoundingClientRect();
+ const x=(event.clientX-bounds.left)*900/bounds.width,y=(event.clientY-bounds.top)*520/bounds.height;
+ const tower=state.towers.find(entry=>Math.hypot(entry.x-x,entry.y-y)<21);
+ const unit=crew[tower?tower.type:state.selected];
+ if(!tower){
+  const onDock=dock.every(([ax,ay],i)=>{
+   const [bx,by]=dock[(i+1)%dock.length];
+   return ((bx-ax)*(y-ay)-(by-ay)*(x-ax))/Math.hypot(bx-ax,by-ay)>=14;
+  });
+  const onChannel=path.slice(1).some(([bx,by],i)=>{
+   const [ax,ay]=path[i];
+   const dx=bx-ax,dy=by-ay;
+   const along=Math.max(0,Math.min(1,((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy)));
+   return Math.hypot(x-ax-along*dx,y-ay-along*dy)<41;
+  });
+  const blocked=buildings.some(([bx,by,w,d])=>x>bx-14&&x<bx+w+d*.65+14&&y>by-d-14&&y<by+14);
+  if(!onDock||onChannel||blocked||state.towers.some(entry=>Math.hypot(entry.x-x,entry.y-y)<31)){
+   state.message='Choose open dock space clear of the channel, buildings, and other defenders.';
+   update();
+   return;
+  }
+ }
+ const cost=tower?tower.level*55:unit.cost;
+ if(tower?.level===3)state.message=unit.name+' is fully upgraded.';
+ else if(!tower&&state.towers.filter(entry=>entry.type===state.selected).length>=placementLimit)state.message='Six '+unit.name+' defenders are already deployed.';
+ else if(state.coins<cost)state.message=`Need ${cost} credits for ${unit.name}${tower?'’s upgrade':''}.`;
+ else {
+  state.coins-=cost;
+  if(tower)tower.level++;
+  else state.towers.push({x,y,type:state.selected,level:1,cooldown:0});
+  const level=tower?.level??1;
+  state.message=`${unit.name} · Level ${level}${level<3?' · Tap again to upgrade for '+level*55+' credits':''}.`;
+ }
+ update();
+};
+function position(distance){
+ for(let i=1;i<path.length;i++){
+  const [x,y]=path[i-1],[nx,ny]=path[i], segment=Math.hypot(nx-x,ny-y);
+  if(distance<=segment)return [x+(nx-x)*distance/segment,y+(ny-y)*distance/segment];
+  distance-=segment;
+ }
+ return path.at(-1);
+}
+function tick(dt){
+ state.shots=state.shots.filter(shot=>(shot.life-=dt)>0);
+ if(!state.active)return;
+ state.spawn-=dt;
+ if(state.remaining&&state.spawn<=0){
+  const boss=state.wave===6&&state.remaining===1;
+  const heavy=boss||state.remaining<=3||state.remaining%5===0;
+  const hp=boss?730:(29+state.wave*13)*(heavy?2.6:1);
+  state.enemies.push({d:0,hp,max:hp,speed:heavy?63:91+state.wave*4,slow:0,heavy,boss});
+  state.remaining--;state.spawn=heavy?.8:.54;
+ }
+ let changed=false;
+ for(const enemy of state.enemies){
+  enemy.slow-=dt;
+  enemy.d+=enemy.speed*dt*(enemy.slow>0?.57:1);
+  if(enemy.d>=length){state.hull=Math.max(0,state.hull-(enemy.boss?5:1));changed=true;}
+ }
+ state.enemies=state.enemies.filter(enemy=>enemy.d<length);
+ if(!state.hull){state.active=false;state.ended=true;state.message='The harbor fell. Start a new run to try again.';update();return;}
+ state.towers.forEach(tower=>{
+  tower.cooldown-=dt;
+  if(tower.cooldown>0)return;
+  const unit=crew[tower.type],{x,y}=tower;
+  let target;
+  for(const enemy of state.enemies){
+   const [ex,ey]=position(enemy.d);
+   if(enemy.hp>0&&Math.hypot(ex-x,ey-y)<=unit.range+(tower.level-1)*15&&(!target||enemy.d>target.d))target=enemy;
+  }
+  if(!target)return;
+  const [ex,ey]=position(target.d);
+  target.hp-=unit.damage*(1+(tower.level-1)*.72);
+  if(unit.effect==='slow')target.slow=1.15;
+  if(unit.effect==='splash'){
+   for(const enemy of state.enemies){
+    if(enemy===target||enemy.hp<=0)continue;
+    const [otherX,otherY]=position(enemy.d);
+    if(Math.hypot(otherX-ex,otherY-ey)>58)continue;
+    enemy.hp-=unit.damage*.6*tower.level;
+    if(enemy.hp<=0){state.coins+=enemy.heavy?26:13;changed=true;}
+   }
+  }
+  tower.cooldown=unit.rate;
+  state.shots.push({x,y:y-33,ex,ey,color:unit.color,life:.15});
+  if(target.hp<=0){state.coins+=target.heavy?26:13;changed=true;}
+ });
+ state.enemies=state.enemies.filter(enemy=>enemy.hp>0);
+ if(!state.remaining&&!state.enemies.length){
+  state.active=false;state.ended=state.wave===6;state.coins+=35;
+  state.message=state.ended?'Harbor defended. The Wayward Star is safe.':'Wave cleared. Earned 35 bonus credits.';
+  changed=true;
+ }
+ if(changed)update();
+}
+function polygon(points,color){
+ ctx.fillStyle=color;ctx.beginPath();points.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));ctx.closePath();ctx.fill();
+}
+function box(x,y,w,d,h,front,top,side){
+ const skew=d*.65;
+ polygon([[x,y-h],[x+w,y-h],[x+w+skew,y-h-d],[x+skew,y-h-d]],top);
+ polygon([[x+w,y],[x+w+skew,y-d],[x+w+skew,y-d-h],[x+w,y-h]],side);
+ polygon([[x,y],[x+w,y],[x+w,y-h],[x,y-h]],front);
+}
+const buildings=[[17,89,74,28,65],[365,111,68,29,68],[453,123,77,31,102],[550,119,57,25,61],[786,102,76,28,70],[23,376,67,26,90],[118,376,67,30,61],[752,365,74,25,49]];
+function figure(x,y,color,size=1,enemy=false){
+ ctx.save();ctx.translate(x,y);ctx.scale(size,size);
+ ctx.fillStyle='#101a29aa';ctx.beginPath();ctx.ellipse(0,0,17,7,0,0,Math.PI*2);ctx.fill();
+ box(-11,0,8,5,13,'#202d43','#4e617b','#132036');
+ box(3,0,8,5,13,'#202d43','#4e617b','#132036');
+ box(-12,-10,24,8,19,color,'#fff2be','#483d56');
+ box(-18,-13,6,6,15,color,'#ffe1ac','#45324c');
+ box(13,-13,6,6,15,color,'#ffe1ac','#45324c');
+ box(-8,-29,16,7,13,enemy?'#435068':'#e9bf91',color,'#5e4860');
+ ctx.fillStyle=enemy?'#ff806f':'#18304b';ctx.fillRect(-5,-37,11,3);
+ ctx.restore();
+}
+function draw(time){
+ const water=ctx.createLinearGradient(0,0,900,520);
+ water.addColorStop(0,'#223856');water.addColorStop(1,'#103b49');
+ ctx.fillStyle=water;ctx.fillRect(0,0,900,520);
+ for(let i=0;i<42;i++){
+  ctx.fillStyle=i%3?'#5298a72c':'#88d8cf66';
+  ctx.fillRect((i*107+Math.sin(time*.001+i)*13+20)%900,397+(i*43)%118,12+i%8*5,2);
+ }
+ polygon([[0,46],[900,46],[900,374],[869,403],[42,403],[0,380]],'#151e31');
+ polygon(dock,'#45536b');
+ ctx.strokeStyle='#53647b';ctx.lineWidth=1;
+ for(let y=55;y<380;y+=17){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(900,y);ctx.stroke();}
+ function road(color,width){
+  ctx.beginPath();path.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));
+  ctx.strokeStyle=color;ctx.lineWidth=width;ctx.lineJoin='round';ctx.stroke();
+ }
+ road('#877661',59);road('#19515f',53);
+ ctx.setLineDash([13,15]);road('#5ca7aa',2);ctx.setLineDash([]);
+ buildings.forEach(([x,y,w,d,h],i)=>{
+  box(x,y,w,d,h,i%2?'#3c4e6a':'#34445d','#71839b','#233048');
+  ctx.fillStyle='#ffc781';
+  for(let a=9;a<w-6;a+=16)for(let b=11;b<h-7;b+=16)if((a+b+i)%5!==0)ctx.fillRect(x+a,y-h+b,6,5);
+ });
+ box(820,187,62,18,32,'#306d70','#71c5ba','#204b59');
+ ctx.fillStyle='#b3fce4';ctx.font='bold 11px system-ui';ctx.fillText('THE STAR',828,170);
+ const sprites=[];
+ state.towers.forEach(({x,y,type,level})=>{
+  sprites.push({y,draw:()=>{
+   figure(x,y,crew[type].color);
+   ctx.fillStyle='#fff1d7';
+   ctx.fillText('★'.repeat(level),x-11,y+12);
+  }});
+ });
+ state.enemies.forEach(enemy=>{
+  const [x,y]=position(enemy.d),size=enemy.boss?1.65:enemy.heavy?1.23:.83;
+  sprites.push({y,draw:()=>{
+   const [nx,ny]=position(Math.min(length,enemy.d+8));
+   ctx.save();
+   ctx.translate(x,y);
+   ctx.rotate(Math.atan2(ny-y,nx-x));
+   ctx.scale(size,size);
+   polygon([[-18,-7],[7,-7],[19,0],[7,7],[-18,7]],enemy.slow>0?'#67cbb8':'#ad777a');
+   ctx.fillStyle=enemy.heavy?'#5c3945':'#d5a68a';
+   ctx.fillRect(-10,-5,14,10);
+   ctx.fillStyle='#ffe3a2';
+   ctx.fillRect(2,-2,9,4);
+   ctx.restore();
+   ctx.fillStyle='#1b2233';ctx.fillRect(x-14,y-14*size,28,4);
+   ctx.fillStyle='#ff886c';ctx.fillRect(x-14,y-14*size,28*enemy.hp/enemy.max,4);
+  }});
+ });
+ sprites.sort((a,b)=>a.y-b.y).forEach(sprite=>sprite.draw());
+ state.shots.forEach(shot=>{
+  ctx.globalAlpha=shot.life/.15;ctx.strokeStyle=shot.color;ctx.lineWidth=3;
+  ctx.beginPath();ctx.moveTo(shot.x,shot.y);ctx.lineTo(shot.ex,shot.ey);ctx.stroke();ctx.globalAlpha=1;
+ });
+ ctx.fillStyle='#b4e7e0';ctx.font='bold 16px system-ui';ctx.fillText('WRECKWATER HARBOR',24,468);
+}
+let last=0;
+function frame(time){
+ if(state&&!$('match').hidden){tick(Math.min(.05,(time-last)/1000));draw(time);}last=time;requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script></html>
